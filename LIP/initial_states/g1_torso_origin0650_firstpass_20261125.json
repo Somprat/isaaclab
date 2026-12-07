@@ -1,0 +1,367 @@
+{
+  "schema_version": 1,
+  "frame": "world_z_up",
+  "state_kind": "height_calibration_placement_before_physics",
+  "task": "Isaac-Velocity-Flat-G1",
+  "preset": "lipm",
+  "asset": "/home/choon/isaaclab/IsaacLab/checkpoints/g1-29dof/mpc-matched-assets/g1_29dof/g1_29dof.usda",
+  "root_pos": [
+    -0.034021079540252686,
+    -8.890932804206386e-05,
+    0.5967397689819336
+  ],
+  "root_quat_xyzw": [
+    3.9696693420410156e-05,
+    0.013325512409210205,
+    -4.544015973806381e-05,
+    0.9999111890792847
+  ],
+  "com_pos": [
+    0.033545345067977905,
+    -4.290021024644375e-06,
+    0.5657672882080078
+  ],
+  "com_vel": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "torso_body_name": "torso_link",
+  "torso_com_pos": [
+    -0.030983280390501022,
+    0.0001685750758042559,
+    0.8305785655975342
+  ],
+  "torso_link_pos": [
+    -0.03654414415359497,
+    -9.140722977463156e-05,
+    0.6508262157440186
+  ],
+  "foot_names": [
+    "left",
+    "right"
+  ],
+  "foot_pos": [
+    [
+      -0.0011434608604758978,
+      0.11850231885910034,
+      -1.2293457984924316e-07
+    ],
+    [
+      -0.0011451097670942545,
+      -0.11851058155298233,
+      1.2293457984924316e-07
+    ]
+  ],
+  "foot_offsets": [
+    [
+      0.0,
+      0.0,
+      -0.03500000014901161
+    ],
+    [
+      0.0,
+      0.0,
+      -0.03500000014901161
+    ]
+  ],
+  "foot_contact_points": [
+    [
+      [
+        -0.05114329978823662,
+        0.1435026228427887,
+        -9.033828973770142e-08
+      ],
+      [
+        -0.05114361271262169,
+        0.09350262582302094,
+        -8.66129994392395e-08
+      ],
+      [
+        0.11885672807693481,
+        0.14850156009197235,
+        -2.039596438407898e-07
+      ],
+      [
+        0.11885634809732437,
+        0.08850156515836716,
+        -2.0023435354232788e-07
+      ]
+    ],
+    [
+      [
+        -0.05114495009183884,
+        -0.09351027011871338,
+        1.648440957069397e-07
+      ],
+      [
+        -0.05114526301622391,
+        -0.14351026713848114,
+        1.685693860054016e-07
+      ],
+      [
+        0.1188550814986229,
+        -0.08851133286952972,
+        1.955777406692505e-08
+      ],
+      [
+        0.11885470151901245,
+        -0.14851133525371552,
+        2.3283064365386963e-08
+      ]
+    ]
+  ],
+  "minimum_foot_collision_height": [
+    -2.039596438407898e-07,
+    1.955777406692505e-08
+  ],
+  "joint_names": [
+    "left_hip_pitch_joint",
+    "left_hip_roll_joint",
+    "left_hip_yaw_joint",
+    "left_knee_joint",
+    "left_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "right_hip_pitch_joint",
+    "right_hip_roll_joint",
+    "right_hip_yaw_joint",
+    "right_knee_joint",
+    "right_ankle_pitch_joint",
+    "right_ankle_roll_joint",
+    "waist_yaw_joint",
+    "waist_roll_joint",
+    "waist_pitch_joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "left_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint",
+    "right_elbow_joint",
+    "right_wrist_roll_joint",
+    "right_wrist_pitch_joint",
+    "right_wrist_yaw_joint"
+  ],
+  "joint_pos": [
+    -0.8506190776824951,
+    0.00012376987433526665,
+    -3.400644345674664e-05,
+    1.6059075593948364,
+    -0.781939685344696,
+    -0.000173808031831868,
+    -0.8507004380226135,
+    0.0001237667165696621,
+    -3.401733192731626e-05,
+    1.6059834957122803,
+    -0.7819341421127319,
+    -0.00017380851204507053,
+    -2.9138647732906975e-05,
+    -7.2783550422173e-05,
+    -0.014169415459036827,
+    -0.004439374897629023,
+    9.32483726501232e-06,
+    -5.063267599325627e-05,
+    -0.00015677338524255902,
+    1.722029446682427e-05,
+    0.0014856347115710378,
+    -8.631242565115826e-08,
+    -0.004439412150532007,
+    -9.134456377069e-06,
+    5.158164640306495e-05,
+    -0.00015678565250709653,
+    -1.7203798051923513e-05,
+    0.0014856501948088408,
+    1.9438394360804523e-07
+  ],
+  "joint_vel": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "notes": "World axes relative to environment origin. State is captured before physics; contact-check samples are subsequent nominal-PD measurements, not a replacement for the reset state. Root pose and joints are placed from the height calibration; foot_pos uses the Isaac sole offset, while the MPC contact frame is 3.5 cm further forward (height_calibration.isaac_mpc_contact_frame_pos).",
+  "height_calibration": {
+    "source": "/home/choon/isaaclab/wb_humanoid_mpc/generated_motions/g1_height_calibration_torso_origin0650_firstpass_20261125.json",
+    "requested_torso_origin_height": 0.65,
+    "calibration_torso_origin_height": 0.6508264029,
+    "calibration_whole_body_com_height": 0.5657675445,
+    "calibration_mean_contact_frame_height": 1.887893025e-07,
+    "calibration_lip_com_height": 0.5657673557106975,
+    "calibration_contact_frame_pos": [
+      [
+        0.03385659072,
+        0.1185021299,
+        1.891318566e-07
+      ],
+      [
+        0.03385492203,
+        -0.1185107813,
+        1.884467485e-07
+      ]
+    ],
+    "root_z_shift": -1.887893025e-07,
+    "base_pose_xyz_yaw_pitch_roll": [
+      -0.03402107793,
+      -8.890932622e-05,
+      0.5967399587,
+      -8.992398136e-05,
+      0.02665177571,
+      7.825174742e-05
+    ],
+    "max_joint_placement_error": 0.0,
+    "max_root_placement_error": 0.0,
+    "mpc_contact_offset_in_ankle_roll": [
+      0.035,
+      0.0,
+      -0.035
+    ],
+    "isaac_mpc_contact_frame_pos": [
+      [
+        0.03385654091835022,
+        0.11850209534168243,
+        -1.4528632164001465e-07
+      ],
+      [
+        0.033854890614748,
+        -0.11851080507040024,
+        9.313225746154785e-08
+      ]
+    ],
+    "torso_origin_height_minus_contact_height": 0.6508262157440186,
+    "com_height_minus_contact_height": 0.5657672882080078,
+    "foot_tilt_rad": [
+      6.714801088492095e-07,
+      8.545875971321948e-07
+    ]
+  },
+  "contact_check": {
+    "samples": [
+      {
+        "time": 0.02,
+        "foot_force_world": [
+          [
+            33.236698150634766,
+            -0.5847012400627136,
+            84.55349731445312
+          ],
+          [
+            20.5877685546875,
+            1.2223849296569824,
+            54.52538299560547
+          ]
+        ],
+        "loaded_over_10N": [
+          true,
+          true
+        ]
+      },
+      {
+        "time": 0.04,
+        "foot_force_world": [
+          [
+            10.608179092407227,
+            -0.678311824798584,
+            79.38780212402344
+          ],
+          [
+            -11.187822341918945,
+            0.0,
+            27.969554901123047
+          ]
+        ],
+        "loaded_over_10N": [
+          true,
+          true
+        ]
+      },
+      {
+        "time": 0.06,
+        "foot_force_world": [
+          [
+            7.532589435577393,
+            -0.5353582501411438,
+            111.72569274902344
+          ],
+          [
+            7.676636695861816,
+            0.5638192892074585,
+            111.88533020019531
+          ]
+        ],
+        "loaded_over_10N": [
+          true,
+          true
+        ]
+      },
+      {
+        "time": 0.08,
+        "foot_force_world": [
+          [
+            4.963461399078369,
+            -0.7450485229492188,
+            143.53741455078125
+          ],
+          [
+            5.062725067138672,
+            0.7264453768730164,
+            143.70997619628906
+          ]
+        ],
+        "loaded_over_10N": [
+          true,
+          true
+        ]
+      },
+      {
+        "time": 0.1,
+        "foot_force_world": [
+          [
+            1.5994446277618408,
+            -1.3522282838821411,
+            170.9294891357422
+          ],
+          [
+            3.6236538887023926,
+            0.5623394250869751,
+            173.19329833984375
+          ]
+        ],
+        "loaded_over_10N": [
+          true,
+          true
+        ]
+      }
+    ],
+    "both_feet_loaded": true,
+    "total_mass_kg": 35.115142822265625
+  }
+}

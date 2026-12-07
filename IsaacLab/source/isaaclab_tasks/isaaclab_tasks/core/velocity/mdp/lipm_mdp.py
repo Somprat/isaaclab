@@ -242,7 +242,7 @@ def foot_position_tracking(env, std: float = 0.08, command_name: str = "base_vel
     return torch.exp(-feet.square().sum(-1).mean(-1) / std**2)
 
 
-def foot_horizontal_position_tracking(env, std: float = 0.08, command_name: str = "base_velocity"):
+def foot_horizontal_position_tracking(env, std: float = 0.04, command_name: str = "base_velocity"):
     """Track sole placement in XY independently of vertical swing error."""
     feet, _, _ = tracking_errors(env, command_name)
     return torch.exp(-feet[..., :2].square().sum(-1).mean(-1) / std**2)

@@ -7,6 +7,8 @@ from isaaclab.utils import configclass
 
 from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
+from isaaclab_tasks.utils import PresetCfg
+
 
 @configclass
 class G1RoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
@@ -51,3 +53,29 @@ class G1FlatPPORunnerCfg(G1RoughPPORunnerCfg):
         self.experiment_name = "g1_flat"
         self.actor.hidden_dims = [256, 128, 128]
         self.critic.hidden_dims = [256, 128, 128]
+
+
+@configclass
+class G1MpcLipPPORunnerCfg(G1FlatPPORunnerCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.experiment_name = "g1_mpc_0650"
+        # Every env resets to MPC clip row 0, so episodes must start at clip time 0.
+        self.init_at_random_ep_len = False
+
+
+@configclass
+class G1MpcHeightPPORunnerCfg(G1MpcLipPPORunnerCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.experiment_name = "g1_mpc_0650_0750_0650"
+
+
+@configclass
+class G1FlatPPORunnerModes(PresetCfg):
+    """Agent settings selected by the same presets as the env; MPC clips start at time zero."""
+
+    mpc_online_hands = G1MpcLipPPORunnerCfg()
+    mpc_height = G1MpcHeightPPORunnerCfg()
+    mpc_lip = G1MpcLipPPORunnerCfg()
+    default = G1FlatPPORunnerCfg()

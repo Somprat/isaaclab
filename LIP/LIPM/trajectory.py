@@ -5,7 +5,7 @@ Its ZMP/friction checks concern the reduced model, not whole-body feasibility.
 """
 
 import numpy as np
-from LIPM_3D import LIPM3D
+from LIPM_3D import LIPM3D, VariableHeightLIPM3D
 from scipy.optimize import minimize
 from scipy.spatial import ConvexHull
 
@@ -25,6 +25,26 @@ def smooth_swing(start, target, u, duration, height):
     velocity[..., 2] += (192 * height * u**2 * (1 - u) ** 2 * (1 - 2 * u) / duration)[..., 0]
     acceleration[..., 2] += (384 * height * u * (1 - u) * (1 - 5 * u + 5 * u**2) / duration**2)[..., 0]
     return position, velocity, acceleration
+
+
+def height_profile(t, low, high, rise_start, rise_end, fall_start, fall_end):
+    """Quintic rise, hold and descent; return height, speed and acceleration."""
+    def ramp(start, end):
+        duration = end - start
+        s = np.clip((t - start) / duration, 0.0, 1.0)
+        return (10 * s**3 - 15 * s**4 + 6 * s**5,
+                30 * s**2 * (1 - s)**2 / duration,
+                60 * s * (1 - s) * (1 - 2 * s) / duration**2)
+
+    if t < rise_end:
+        blend, rate, accel = ramp(rise_start, rise_end)
+    elif t < fall_start:
+        blend, rate, accel = 1.0, 0.0, 0.0
+    else:
+        blend, rate, accel = ramp(fall_start, fall_end)
+        blend, rate, accel = 1.0 - blend, -rate, -accel
+    delta = high - low
+    return low + delta * blend, delta * rate, delta * accel
 
 
 def polynomial_state(coefficients, u, duration, derivative=0):
@@ -184,6 +204,7 @@ def generate_reference(
     contact_points=None,
     schedule=None,
     transition_steps=2,
+    height_transition=None,
 ):
     """Generate schema-2 arrays, including analytic velocities and a startup phase."""
     scheduled = schedule is not None
@@ -246,6 +267,14 @@ def generate_reference(
         )
     if duration < actual_startup + step_duration:
         raise ValueError("Rollout must include startup and at least one complete step")
+    if height_transition is not None:
+        high, rise_start, rise_end, fall_start, fall_end = map(float, height_transition)
+        if not (np.isfinite(height_transition).all() and high > 0 and
+                actual_startup <= rise_start < rise_end <= fall_start < fall_end <= duration):
+            raise ValueError("Height transition must follow startup with ordered rise/hold/fall times")
+        height_state = lambda t: height_profile(t, com[2], high, rise_start, rise_end, fall_start, fall_end)
+    else:
+        height_state = None
     startup_steps = round(actual_startup / dt)
     time = np.arange(int(np.floor(duration / dt + 1e-9)) + 1) * dt
     n = len(time)
@@ -268,7 +297,9 @@ def generate_reference(
         support[:startup_steps] = True
         end_com[:2] = polynomial_state(coefficients, 1.0, actual_startup)
         end_velocity = polynomial_state(coefficients, 1.0, actual_startup, 1)
-    model = LIPM3D(dt=dt, T=step_duration, T_d=step_duration, s_d=step_length, w_d=step_width)
+    model_kwargs = dict(dt=dt, T=step_duration, T_d=step_duration, s_d=step_length, w_d=step_width)
+    model = (VariableHeightLIPM3D(height_state, actual_startup, **model_kwargs)
+             if height_state else LIPM3D(**model_kwargs))
     model.initializeModel(end_com.tolist(), feet[0].tolist(), feet[1].tolist())
     model.x_0, model.y_0 = end_com[:2] - feet[0, :2]
     model.vx_0, model.vy_0 = end_velocity
@@ -334,14 +365,19 @@ def generate_reference(
                 target = np.array([model.u_x, model.u_y, 0.0])
         positions[i, :2] = np.array([model.x_t, model.y_t]) + model.support_foot_pos[:2]
         velocities[i, :2] = model.vx_t, model.vy_t
-        accelerations[i, :2] = w**2 * np.array([model.x_t, model.y_t])
+        if height_state:
+            positions[i, 2], velocities[i, 2], accelerations[i, 2] = height_state(time[i])
+            gain = (9.81 + accelerations[i, 2]) / positions[i, 2]
+        else:
+            gain = w**2
+        accelerations[i, :2] = gain * np.array([model.x_t, model.y_t])
         foot_positions[i] = feet
         support[i, 1 - swing_id] = True
         phase[i] = ((completed_steps + (i - step_start) / steps_per_swing) / 2) % 1
         lengths[i], periods[i] = step_length, step_duration
         zmp[i, :2] = model.support_foot_pos[:2]
     return {
-        "schema_version": np.array(3 if scheduled else 2),
+        "schema_version": np.array(3 if scheduled or height_state else 2),
         "frame": np.array("world_z_up"),
         "foot_names": np.array(["left", "right"]),
         "time": time,
@@ -360,6 +396,7 @@ def generate_reference(
         "step_duration": periods if scheduled else np.array(step_duration),
         "heading": np.array(heading),
         "com_height": np.array(com[2]),
+        "height_transition": np.asarray(height_transition if height_transition is not None else [], dtype=float),
         "swing_height": np.array(swing_height),
         "initial_velocity": velocity,
         "startup_duration": np.array(actual_startup),

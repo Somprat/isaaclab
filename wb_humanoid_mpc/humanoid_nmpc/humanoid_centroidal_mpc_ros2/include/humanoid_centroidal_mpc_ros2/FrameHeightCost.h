@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -20,8 +22,10 @@ namespace ocs2::humanoid {
 class FrameHeightCost final : public StateCost {
  public:
   FrameHeightCost(const PinocchioInterface& pinocchioInterface, const MpcRobotModelBase<scalar_t>& mpcRobotModel,
-                  const std::string& frameName, scalar_t target, scalar_t weight)
-      : pinocchioInterface_(pinocchioInterface), mpcRobotModel_(&mpcRobotModel), target_(target), weight_(weight) {
+                  const std::string& frameName, scalar_t target, scalar_t weight,
+                  std::optional<std::array<scalar_t, 6>> heightTransition = std::nullopt)
+      : pinocchioInterface_(pinocchioInterface), mpcRobotModel_(&mpcRobotModel), target_(target), weight_(weight),
+        heightTransition_(heightTransition) {
     const auto& model = pinocchioInterface_.getModel();
     frameId_ = model.getFrameId(frameName);
     if (frameId_ >= static_cast<pinocchio::FrameIndex>(model.nframes)) throw std::runtime_error("Frame not in MPC model: " + frameName);
@@ -29,12 +33,12 @@ class FrameHeightCost final : public StateCost {
   }
   FrameHeightCost* clone() const override { return new FrameHeightCost(*this); }
 
-  scalar_t getValue(scalar_t, const vector_t& state, const TargetTrajectories&, const PreComputation&) const override {
-    const scalar_t error = height(state) - target_;
+  scalar_t getValue(scalar_t time, const vector_t& state, const TargetTrajectories&, const PreComputation&) const override {
+    const scalar_t error = height(state) - targetAt(time);
     return 0.5 * weight_ * error * error;
   }
 
-  ScalarFunctionQuadraticApproximation getQuadraticApproximation(scalar_t, const vector_t& state, const TargetTrajectories&,
+  ScalarFunctionQuadraticApproximation getQuadraticApproximation(scalar_t time, const vector_t& state, const TargetTrajectories&,
                                                                  const PreComputation&) const override {
     const auto& model = pinocchioInterface_.getModel();
     auto& data = pinocchioInterface_.getData();
@@ -44,7 +48,7 @@ class FrameHeightCost final : public StateCost {
     matrix_t jacobian = matrix_t::Zero(6, model.nv);
     pinocchio::getFrameJacobian(model, data, frameId_, pinocchio::LOCAL_WORLD_ALIGNED, jacobian);
     const vector_t dz = jacobian.row(2).transpose();
-    const scalar_t error = data.oMf[frameId_].translation().z() - target_;
+    const scalar_t error = data.oMf[frameId_].translation().z() - targetAt(time);
     ScalarFunctionQuadraticApproximation approximation(state.size(), 0);
     approximation.f = 0.5 * weight_ * error * error;
     approximation.dfdx.setZero();
@@ -61,12 +65,24 @@ class FrameHeightCost final : public StateCost {
     return pinocchio::updateFramePlacement(model, data, frameId_).translation().z();
   }
 
+  scalar_t targetAt(scalar_t time) const {
+    if (!heightTransition_) return target_;
+    const auto& h = *heightTransition_;
+    if (time <= h[2] || time >= h[5]) return h[0];
+    if (time >= h[3] && time <= h[4]) return h[1];
+    const bool rising = time < h[3];
+    const scalar_t u = rising ? (time - h[2]) / (h[3] - h[2]) : (time - h[4]) / (h[5] - h[4]);
+    const scalar_t blend = u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+    return h[0] + (h[1] - h[0]) * (rising ? blend : 1.0 - blend);
+  }
+
  private:
   FrameHeightCost(const FrameHeightCost& other) = default;
   mutable PinocchioInterface pinocchioInterface_;
   const MpcRobotModelBase<scalar_t>* mpcRobotModel_;
   pinocchio::FrameIndex frameId_;
   scalar_t target_, weight_;
+  std::optional<std::array<scalar_t, 6>> heightTransition_;
 };
 
 }  // namespace ocs2::humanoid

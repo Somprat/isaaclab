@@ -502,7 +502,7 @@ collision_constraint
 pelvis_height_constraint
 {
   enabled          true
-  minimumHeight    0.70
+  minimumHeight    0.55
   mu               1.0
   delta            0.02
 }

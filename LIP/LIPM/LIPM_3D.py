@@ -127,3 +127,50 @@ class LIPM3D:
         self.t = 0
         self.vx_0 = self.vx_t
         self.vy_0 = self.vy_t
+
+
+class VariableHeightLIPM3D(LIPM3D):
+    """Numerically propagate a point-contact pendulum with prescribed CoM height."""
+
+    def __init__(self, height_state, start_time, **kwargs):
+        super().__init__(**kwargs)
+        self.height_state = height_state
+        self.global_time = start_time
+
+    def _advance(self, state, start, duration):
+        def derivative(t, value):
+            z, _, zdd = self.height_state(t)
+            gain = (9.81 + zdd) / z
+            return np.array([value[2], value[3], gain * value[0], gain * value[1]])
+
+        count = max(1, int(np.ceil(duration / self.dt)))
+        h = duration / count
+        for k in range(count):
+            t = start + k * h
+            a = derivative(t, state)
+            b = derivative(t + h / 2, state + h * a / 2)
+            c = derivative(t + h / 2, state + h * b / 2)
+            d = derivative(t + h, state + h * c)
+            state = state + h * (a + 2 * b + 2 * c + d) / 6
+        return state
+
+    def step(self):
+        state = np.array([self.x_t, self.y_t, self.vx_t, self.vy_t])
+        self.x_t, self.y_t, self.vx_t, self.vy_t = self._advance(state, self.global_time, self.dt)
+        self.global_time += self.dt
+        self.t += self.dt
+
+    def calculateFootLocationForNextStepXcoMWorld(self, theta=0.):
+        # Forecast this step numerically, then use the local touchdown frequency
+        # for the nominal next-step capture offset. The height ramp is slow
+        # relative to a step; this keeps the existing gait target convention.
+        remaining = max(0.0, self.T - self.t)
+        state = np.array([self.x_t, self.y_t, self.vx_t, self.vy_t])
+        x_f, y_f, vx_f, vy_f = self._advance(state, self.global_time, remaining)
+        z, _, zdd = self.height_state(self.global_time + remaining)
+        omega = np.sqrt((9.81 + zdd) / z)
+        capture = np.array([x_f, y_f]) + np.asarray(self.support_foot_pos[:2]) + np.array([vx_f, vy_f]) / omega
+        offset = np.array([-self.s_d / np.expm1(omega * self.T_d),
+                           -self.w_d / (np.exp(omega * self.T_d) + 1) * (1 if self.support_leg == "left_leg" else -1)])
+        rotation = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+        self.u_x, self.u_y = capture + rotation @ offset

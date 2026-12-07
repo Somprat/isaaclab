@@ -13,8 +13,8 @@ The calibrated posture (base pose and joints) is written as metadata for the MPC
 with the root lifted by -mean_contact_frame_height so the contact frames sit at z=0 like LIP.
 
 Checks: schema 3, world_z_up, feet ordered left/right, time starting at 0 with uniform
-dt, valid support mask (never flight; stance feet on the ground), constant CoM
-height equal to a successful schema-2 height calibration inside wb_humanoid_mpc/.
+dt, valid support mask (never flight; stance feet on the ground), and a CoM height
+starting at a successful schema-2 calibration inside wb_humanoid_mpc/.
 """
 
 import argparse
@@ -92,8 +92,19 @@ def check(d):
         fail(f"{cal_path} is not a successful schema-2 height calibration")
     lip_height = float(cal["whole_body_com_height"]) - float(cal["mean_contact_frame_height"])
     com_z = d["com_pos"][:, 2]
-    if np.ptp(com_z) > TOL or abs(com_z[0] - lip_height) > TOL or abs(float(d["com_height"]) - lip_height) > TOL:
+    variable = "height_transition" in d.files and len(d["height_transition"]) == 5
+    if abs(com_z[0] - lip_height) > TOL or abs(float(d["com_height"]) - lip_height) > TOL:
         fail(f"CoM height {com_z.min():.6f}..{com_z.max():.6f} does not match calibration {lip_height:.6f}")
+    if variable:
+        high_path = Path(str(d["high_height_calibration_source"]))
+        if not high_path.is_file() or not high_path.resolve().is_relative_to(WB_ROOT):
+            fail("high-height calibration is missing or outside wb_humanoid_mpc")
+        high = json.loads(high_path.read_text())
+        high_height = float(high["whole_body_com_height"]) - float(high["mean_contact_frame_height"])
+        if not high.get("success") or abs(float(d["height_transition"][0]) - high_height) > TOL:
+            fail("high-height calibration does not match transition")
+    elif np.ptp(com_z) > TOL:
+        fail("CoM height varies without a height transition")
     return cal_path, cal, lip_height
 
 
@@ -150,6 +161,14 @@ def main():
         "samples": len(idx),
         "duration": float(d["time"][-1]),
     }
+    if "height_transition" in d.files and len(d["height_transition"]) == 5:
+        high_path = Path(str(d["high_height_calibration_source"]))
+        meta["high_height_calibration"] = container_path(high_path)
+        meta["torso_height_transition"] = ",".join(f"{x:.9g}" for x in (
+            cal["requested_torso_origin_height"],
+            json.loads(high_path.read_text())["requested_torso_origin_height"],
+            *d["height_transition"][1:],
+        ))
     base = list(map(float, cal["base_pose_xyz_yaw_pitch_roll"]))
     base[2] -= float(cal["mean_contact_frame_height"])
     if len(base) != 6 or len(cal["joint_names"]) != len(cal["joint_pos"]):

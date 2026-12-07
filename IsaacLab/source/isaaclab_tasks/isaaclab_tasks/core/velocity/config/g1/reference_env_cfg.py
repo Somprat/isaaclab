@@ -24,11 +24,13 @@ from isaaclab_tasks.utils import PresetCfg
 
 from isaaclab_assets import G1_29DOF_CFG
 
-from ...mdp import hand_commands, lipm_mdp
+from ...mdp import hand_commands, lipm_mdp, mpc_mdp
 from ...mdp import reference_observations as obs
 from ...mdp import reference_rewards as rew
 from ...mdp.hand_actions import HandIKJointPositionActionCfg
 from ...mdp.lipm_commands import LipmMotionCommandCfg
+from ...mdp.mpc_commands import MpcGradualHandPositionCommandCfg, MpcMotionCommandCfg
+from ...mdp.mpc_lip_motion import reset_to_mpc_clip_start
 from ...mdp.reference_commands import ReferenceMotionCommandCfg
 from .flat_env_cfg import G1FlatEnvCfg
 from .mpc_model import MPC_USD, validate_mpc_model_event
@@ -286,6 +288,195 @@ class G1LipmFlatEnvCfg(G1ReferenceFlatEnvCfg):
         self.scene.num_envs = 1
 
 
+MPC_LIP_CLIP = str(
+    Path(ISAACLAB_ROOT).parent / "wb_humanoid_mpc/generated_motions/g1_lip_0650_mpc_com_position_1000.npz"
+)
+MPC_HEIGHT_CLIP = str(Path(ISAACLAB_ROOT).parent / "wb_humanoid_mpc/generated_motions/g1_lip_0650_0750_0650_mpc.npz")
+MPC_TRACKED_JOINTS = SceneEntityCfg("robot", joint_names=mpc_mdp.LOWER_BODY_JOINTS)
+TORSO_ORIGIN_TARGET = 0.65  # m, torso_link frame origin above ground
+# Leg/waist joint angles (rad) of MPC_LIP_CLIP row 0, the reset pose.
+MPC_CLIP_START_JOINT_POS = {
+    "left_hip_pitch_joint": -0.849053,
+    "left_hip_roll_joint": 0.001499,
+    "left_hip_yaw_joint": -0.002269,
+    "left_knee_joint": 1.606542,
+    "left_ankle_pitch_joint": -0.782797,
+    "left_ankle_roll_joint": -0.000732,
+    "right_hip_pitch_joint": -0.848115,
+    "right_hip_roll_joint": 0.001500,
+    "right_hip_yaw_joint": -0.002268,
+    "right_knee_joint": 1.604559,
+    "right_ankle_pitch_joint": -0.781752,
+    "right_ankle_roll_joint": -0.000731,
+    "waist_yaw_joint": -0.000038,
+    "waist_roll_joint": 0.000858,
+    "waist_pitch_joint": -0.013290,
+}
+
+
+@configclass
+class MpcObservationsCfg:
+    @configclass
+    class PolicyCfg(ObsGroup):
+        base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
+        base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
+        projected_gravity = ObsTerm(func=mdp.projected_gravity)
+        joint_pos = ObsTerm(func=mdp.joint_pos_rel)
+        joint_vel = ObsTerm(func=mdp.joint_vel_rel)
+        actions = ObsTerm(func=mdp.last_action)
+        targets = ObsTerm(
+            func=mpc_mdp.mpc_targets, params={"asset_cfg": MPC_TRACKED_JOINTS, "torso_target": TORSO_ORIGIN_TARGET}
+        )
+
+        def __post_init__(self):
+            self.concatenate_terms = True
+            self.enable_corruption = False
+
+    policy = PolicyCfg()
+
+
+@configclass
+class MpcCommandsCfg:
+    base_velocity = MpcMotionCommandCfg(motion_file=MPC_LIP_CLIP)
+
+
+@configclass
+class G1MpcLipFlatEnvCfg(G1LipmFlatEnvCfg):
+    """Soft tracking of the 0.65 m MPC clip from its first pose; select presets=mpc_lip.
+
+    The reset event writes the clip's first pelvis pose/velocity and 29 joint
+    states once; afterwards actions and physics move the robot. Every target
+    (joints, pelvis, CoM, feet, contact schedule, phase) comes from the MPC clip;
+    no LIP file is read. The inherited ``lipm_*`` CoM, foot, support, swing and
+    slip rewards read those MPC targets through :class:`MpcMotionCommand`. Joint
+    tracking covers legs and waist only; arm joints are not MPC-tracked.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.commands = MpcCommandsCfg()
+        self.observations = MpcObservationsCfg()
+        # Center leg/waist actions, joint observations and default-pose penalties on the
+        # clip's first pose, so zero action holds the reset posture. Arm defaults (0) are unchanged.
+        self.scene.robot.init_state = replace(self.scene.robot.init_state, joint_pos=dict(MPC_CLIP_START_JOINT_POS))
+        self.events.reset_base = None
+        self.events.reset_robot_joints = None
+        self.events.reset_mpc_clip_start = EventTermCfg(
+            func=reset_to_mpc_clip_start, mode="reset", params={"motion_file": MPC_LIP_CLIP}
+        )
+        # Primary posture objective; pelvis height and joint imitation stay weaker
+        # so the policy can depart from the MPC pose to keep its balance.
+        self.rewards.mpc_torso_origin_height = RewTerm(
+            func=mpc_mdp.torso_origin_height_tracking, weight=3.0, params={"target": TORSO_ORIGIN_TARGET, "std": 0.03}
+        )
+        self.rewards.mpc_pelvis_height = RewTerm(func=mpc_mdp.pelvis_height_tracking, weight=0.5, params={"std": 0.05})
+        self.rewards.mpc_lower_body_joints = RewTerm(
+            func=mpc_mdp.joint_position_tracking, weight=0.5, params={"asset_cfg": MPC_TRACKED_JOINTS, "std": 0.3}
+        )
+        # Pelvis flat_orientation_l2 is inherited; also keep the torso upright.
+        self.rewards.torso_upright = RewTerm(
+            func=lipm_mdp.torso_upright_tracking, weight=1.0, params={"tolerance": math.radians(8)}
+        )
+
+
+@configclass
+class G1MpcHeightFlatEnvCfg(G1MpcLipFlatEnvCfg):
+    """Use the 0.65–0.75–0.65 m MPC clip for walking; select presets=mpc_height."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # Cap above the longest height clip (24.8 s); reference_finished ends each episode at clip end.
+        self.episode_length_s = 26.0
+        self.commands.base_velocity.motion_file = MPC_HEIGHT_CLIP
+        self.events.reset_mpc_clip_start.params["motion_file"] = MPC_HEIGHT_CLIP
+        self.observations.policy.targets.params["torso_target"] = None
+        self.rewards.mpc_torso_origin_height.params["target"] = None
+
+
+@configclass
+class MpcOnlineHandsCommandsCfg(MpcCommandsCfg):
+    hand_position = MpcGradualHandPositionCommandCfg()
+
+
+@configclass
+class G1MpcOnlineHandsFlatEnvCfg(G1MpcLipFlatEnvCfg):
+    """MPC lower-body tracking with online IK placing both arms directly."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.commands = MpcOnlineHandsCommandsCfg()
+        self.rewards.lipm_feet.params["std"] = 0.08
+
+        original_action = self.actions.joint_pos
+        self.actions.joint_pos = HandIKJointPositionActionCfg(
+            **{
+                field.name: getattr(original_action, field.name)
+                for field in fields(original_action)
+                if field.init and field.name != "class_type"
+            }
+        )
+        self.actions.joint_pos.ik_only_arms = True
+        self.actions.joint_pos.direct_arm_placement = True
+        self.actions.joint_pos.immediate_arm_placement = True
+        self.actions.joint_pos.track_orientation = True
+        self.actions.joint_pos.persistent_reference = False
+        self.actions.joint_pos.ik_influence = 1.0
+        self.rewards.joint_deviation_arms.weight = 0.0
+        # Keep MPC tracking and restore the additional penalties from the saved hand run.
+        # The existing torso_upright term already matches its online_torso_upright reward.
+        self.rewards.feet_slide = G1FlatEnvCfg().rewards.feet_slide
+        self.rewards.online_heading = RewTerm(func=lipm_mdp.heading_tracking, weight=2.0)
+        self.rewards.online_torso_heading = RewTerm(
+            func=lipm_mdp.heading_tracking, weight=1.0, params={"body_name": "torso_link"}
+        )
+        self.rewards.online_torso_yaw_motion = RewTerm(func=lipm_mdp.torso_yaw_motion_penalty, weight=-0.05)
+        self.rewards.online_waist_yaw_motion = RewTerm(func=lipm_mdp.waist_yaw_motion_penalty, weight=-0.02)
+        self.rewards.online_arm_joint_error = RewTerm(func=hand_commands.ik_joint_error_penalty, weight=-0.5)
+        self.rewards.online_left_hand_position = RewTerm(
+            func=hand_commands.hand_position_tracking, weight=1.0, params={"side": "left", "std": 0.20}
+        )
+        self.rewards.online_right_hand_position = RewTerm(
+            func=hand_commands.hand_position_tracking, weight=1.0, params={"side": "right", "std": 0.20}
+        )
+        self.rewards.online_left_hand_position_penalty = RewTerm(
+            func=hand_commands.hand_position_penalty, weight=-1.0, params={"side": "left"}
+        )
+        self.rewards.online_right_hand_position_penalty = RewTerm(
+            func=hand_commands.hand_position_penalty, weight=-1.0, params={"side": "right"}
+        )
+        self.rewards.online_left_hand_orientation = RewTerm(
+            func=hand_commands.hand_orientation_tracking, weight=1.0, params={"side": "left", "std": 0.5}
+        )
+        self.rewards.online_right_hand_orientation = RewTerm(
+            func=hand_commands.hand_orientation_tracking, weight=1.0, params={"side": "right", "std": 0.5}
+        )
+        self.rewards.online_left_hand_orientation_penalty = RewTerm(
+            func=hand_commands.hand_orientation_penalty, weight=-0.5, params={"side": "left"}
+        )
+        self.rewards.online_right_hand_orientation_penalty = RewTerm(
+            func=hand_commands.hand_orientation_penalty, weight=-0.5, params={"side": "right"}
+        )
+        self.rewards.online_left_hand_linear_velocity = RewTerm(
+            func=hand_commands.hand_linear_velocity_tracking, weight=0.5, params={"side": "left", "std": 0.1}
+        )
+        self.rewards.online_right_hand_linear_velocity = RewTerm(
+            func=hand_commands.hand_linear_velocity_tracking, weight=0.5, params={"side": "right", "std": 0.1}
+        )
+
+        physics = self.sim.physics.default
+        substeps = physics.num_substeps
+        self.sim.dt /= substeps
+        self.decimation *= substeps
+        self.sim.render_interval *= substeps
+        physics.num_substeps = 1
+        physics.use_cuda_graph = False
+        motors = self.scene.robot.actuators["motors"]
+        for gains in (motors.stiffness, motors.damping):
+            for pattern in gains:
+                if any(part in pattern for part in ("shoulder", "elbow", "wrist")):
+                    gains[pattern] = 0.0
+
+
 @configclass
 class G1LipmHandsFlatEnvCfg(G1LipmFlatEnvCfg):
     """LIPM walking plus offline arm IK targets; select presets=lipm_hands.
@@ -412,7 +603,10 @@ class G1LipmOnlineHandsFlatEnvCfg(G1LipmFlatEnvCfg):
 class G1FlatEnvModes(PresetCfg):
     """Select a reference mode with presets while keeping the task ID/default."""
 
+    mpc_online_hands = G1MpcOnlineHandsFlatEnvCfg()
+    mpc_height = G1MpcHeightFlatEnvCfg()
     lipm_online_hands = G1LipmOnlineHandsFlatEnvCfg()
+    mpc_lip = G1MpcLipFlatEnvCfg()
     lipm_hands = G1LipmHandsFlatEnvCfg()
     lipm = G1LipmFlatEnvCfg()
     reference = G1ReferenceFlatEnvCfg()

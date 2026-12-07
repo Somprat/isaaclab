@@ -68,6 +68,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -87,6 +88,50 @@ using namespace ocs2::humanoid;
 namespace {
 
 constexpr scalar_t kPi = 3.141592653589793238462643383279502884;
+
+// Track the LIP whole-body CoM directly; the base-position target alone does not
+// constrain its horizontal position with the current zero base x/y cost weights.
+class LipComPositionCost final : public StateCost {
+ public:
+  LipComPositionCost(const PinocchioInterface& pinocchioInterface, const MpcRobotModelBase<scalar_t>& mpcRobotModel,
+                     std::shared_ptr<const LipReferencePlan> plan, scalar_t weight)
+      : pinocchioInterface_(pinocchioInterface), mpcRobotModel_(&mpcRobotModel), plan_(std::move(plan)), weight_(weight) {
+    const auto& model = pinocchioInterface_.getModel();
+    if (model.nq != model.nv) throw std::runtime_error("LipComPositionCost requires nq == nv.");
+  }
+
+  LipComPositionCost* clone() const override { return new LipComPositionCost(*this); }
+
+  scalar_t getValue(scalar_t time, const vector_t& state, const TargetTrajectories&, const PreComputation&) const override {
+    const auto& model = pinocchioInterface_.getModel();
+    auto& data = pinocchioInterface_.getData();
+    const vector3_t com = pinocchio::centerOfMass(model, data, mpcRobotModel_->getGeneralizedCoordinates(state), false);
+    const vector3_t error = com - plan_->com(time).first;
+    return 0.5 * weight_ * error.squaredNorm();
+  }
+
+  ScalarFunctionQuadraticApproximation getQuadraticApproximation(scalar_t time, const vector_t& state,
+                                                                 const TargetTrajectories&, const PreComputation&) const override {
+    const auto& model = pinocchioInterface_.getModel();
+    auto& data = pinocchioInterface_.getData();
+    const vector_t q = mpcRobotModel_->getGeneralizedCoordinates(state);
+    const matrix_t jacobian = pinocchio::jacobianCenterOfMass(model, data, q, false);
+    const vector3_t error = data.com[0] - plan_->com(time).first;
+    ScalarFunctionQuadraticApproximation approximation(state.size(), 0);
+    approximation.f = 0.5 * weight_ * error.squaredNorm();
+    approximation.dfdx.setZero();
+    approximation.dfdx.tail(q.size()) = weight_ * jacobian.transpose() * error;
+    approximation.dfdxx.setZero();
+    approximation.dfdxx.bottomRightCorner(q.size(), q.size()) = weight_ * jacobian.transpose() * jacobian;
+    return approximation;
+  }
+
+ private:
+  mutable PinocchioInterface pinocchioInterface_;
+  const MpcRobotModelBase<scalar_t>* mpcRobotModel_;
+  std::shared_ptr<const LipReferencePlan> plan_;
+  scalar_t weight_;
+};
 
 constexpr std::array<const char*, 30> kClampBodyNames = {
     "pelvis",
@@ -172,6 +217,7 @@ struct Options {
   // LIP mode: torso_link origin height tracked over every MPC horizon (default target: the CSV's requested height).
   std::optional<scalar_t> torsoOriginHeight;
   scalar_t torsoHeightWeight = 10000.0;
+  scalar_t comPositionWeight = 0.0;  // Opt in without changing existing LIP runs.
   std::vector<std::string> commandModeOptions;  // command-mode options seen on the command line
 };
 
@@ -676,7 +722,8 @@ LipReference loadLipReference(const std::string& path) {
     for (size_t foot = 0; foot < 2; ++foot)
       if ((ref.contact[k][foot] && std::abs(ref.footPos[k][foot].z()) > 1e-6) || ref.footPos[k][foot].z() < -1e-6)
         fail("stance foot off the ground or foot below it at t=" + std::to_string(ref.time[k]));
-    if (std::abs(ref.comPos[k].z() - lipComHeight) > 1e-6) fail("CoM z differs from lip_com_height at t=" + std::to_string(ref.time[k]));
+    if (ref.metadata.count("torso_height_transition") == 0 && std::abs(ref.comPos[k].z() - lipComHeight) > 1e-6)
+      fail("CoM z differs from lip_com_height at t=" + std::to_string(ref.time[k]));
   }
   const auto calibration = meta("height_calibration");
   if (!std::filesystem::is_regular_file(calibration)) fail("height_calibration " + calibration + " is not visible here");
@@ -712,6 +759,8 @@ Options parseOptions(int argc, char** argv) {
       options.torsoOriginHeight = parseScalar(requireValue(i, argc, argv), arg);
     } else if (arg == "--torso-height-weight") {
       options.torsoHeightWeight = parseScalar(requireValue(i, argc, argv), arg);
+    } else if (arg == "--com-position-weight") {
+      options.comPositionWeight = parseScalar(requireValue(i, argc, argv), arg);
     } else if (arg == "--step-condition") {
       const auto value = requireValue(i, argc, argv);
       const auto comma = value.find(',');
@@ -805,6 +854,7 @@ Options parseOptions(int argc, char** argv) {
                 << "        default --duration is the reference duration minus the MPC horizon)\n"
                 << "       [--torso-origin-height M] [--torso-height-weight W] (LIP mode: torso_link origin height cost over the\n"
                 << "        whole horizon; default target is the CSV requested_torso_origin_height, default weight 10000, 0 disables)\n"
+                << "       [--com-position-weight W] (LIP mode: direct 3D CoM position cost, default 0)\n"
                 << "       [--step-condition STEP_LENGTH_METERS,STEP_DURATION_SECONDS] (repeatable; explicit foot targets)\n"
                 << "       [--double-support-fraction P] [--foot-position-weight W] [--no-step-transitions]\n"
                 << "       [--condition VELOCITY_MPS,FULL_STRIDE_METERS] (repeatable, ordered pairs)\n"
@@ -831,12 +881,15 @@ Options parseOptions(int argc, char** argv) {
     throw std::runtime_error("--lip-reference cannot be combined with step, velocity-condition, or random command options (got " +
                              seen + ").");
   }
-  if (options.lipReference.empty() && (options.torsoOriginHeight || options.torsoHeightWeight != 10000.0)) {
-    throw std::runtime_error("--torso-origin-height/--torso-height-weight require --lip-reference.");
+  if (options.lipReference.empty() &&
+      (options.torsoOriginHeight || options.torsoHeightWeight != 10000.0 || options.comPositionWeight != 0.0)) {
+    throw std::runtime_error("--torso-origin-height/--torso-height-weight/--com-position-weight require --lip-reference.");
   }
   if (!std::isfinite(options.torsoHeightWeight) || options.torsoHeightWeight < 0.0 ||
+      !std::isfinite(options.comPositionWeight) || options.comPositionWeight < 0.0 ||
       (options.torsoOriginHeight && !(std::isfinite(*options.torsoOriginHeight) && *options.torsoOriginHeight > 0.0))) {
-    throw std::runtime_error("--torso-height-weight must be finite and >= 0; --torso-origin-height finite and positive.");
+    throw std::runtime_error(
+        "--torso-height-weight/--com-position-weight must be finite and >= 0; --torso-origin-height finite and positive.");
   }
   if (!options.lipReference.empty() && options.numMotions != 1) {
     throw std::runtime_error("--lip-reference generates exactly one motion; drop --num-motions.");
@@ -1242,21 +1295,48 @@ void generateMotion(const Options& options, const std::filesystem::path& outputP
   interface.getSwitchedModelReferenceManagerPtr()->setArmSwingReferenceActive(false);
 
   std::optional<LipReference> lipReference;
+  std::shared_ptr<const LipReferencePlan> lipPlan;
   std::optional<FrameHeightCost> torsoHeightProbe;
   scalar_t torsoHeightTarget = 0.0;
   if (!options.lipReference.empty()) {
     lipReference.emplace(loadLipReference(options.lipReference));
+    std::vector<LipSample> samples;
+    samples.reserve(lipReference->size());
+    for (size_t k = 0; k < lipReference->size(); ++k) {
+      samples.push_back({lipReference->time[k], lipReference->contact[k], lipReference->comPos[k], lipReference->comVel[k],
+                         lipReference->footPos[k], lipReference->footVel[k]});
+    }
+    lipPlan = std::make_shared<LipReferencePlan>(std::move(samples), lipReference->heading, options.footPositionWeight);
     torsoHeightTarget = options.torsoOriginHeight
                             ? *options.torsoOriginHeight
                             : parseScalar(lipReference->metadata.at("requested_torso_origin_height"), "requested_torso_origin_height");
     torsoHeightProbe.emplace(interface.getPinocchioInterface(), interface.getMpcRobotModel(), "torso_link", torsoHeightTarget, 1.0);
+    std::optional<std::array<scalar_t, 6>> heightTransition;
+    if (const auto it = lipReference->metadata.find("torso_height_transition"); it != lipReference->metadata.end()) {
+      if (options.torsoOriginHeight) throw std::runtime_error("--torso-origin-height conflicts with the LIP height transition");
+      const auto fields = splitComma(it->second);
+      if (fields.size() != 6) throw std::runtime_error("torso_height_transition needs low,high,rise_start,rise_end,fall_start,fall_end");
+      std::array<scalar_t, 6> values;
+      for (size_t i = 0; i < values.size(); ++i) values[i] = parseScalar(fields[i], "torso_height_transition");
+      if (!(values[0] > 0 && values[1] > values[0] && values[2] < values[3] && values[3] <= values[4] &&
+            values[4] < values[5] && values[5] <= lipReference->duration()))
+        throw std::runtime_error("Invalid torso_height_transition values");
+      heightTransition = values;
+    }
     if (options.torsoHeightWeight > 0.0) {
       interface.getOptimalControlProblemRef().stateCostPtr->add(
           "torsoOriginHeightCost", std::make_unique<FrameHeightCost>(interface.getPinocchioInterface(), interface.getMpcRobotModel(),
-                                                                     "torso_link", torsoHeightTarget, options.torsoHeightWeight));
+                                                                     "torso_link", torsoHeightTarget, options.torsoHeightWeight, heightTransition));
+    }
+    if (options.comPositionWeight > 0.0) {
+      interface.getOptimalControlProblemRef().stateCostPtr->add(
+          "lipComPositionCost", std::make_unique<LipComPositionCost>(interface.getPinocchioInterface(), interface.getMpcRobotModel(),
+                                                                      lipPlan, options.comPositionWeight));
     }
     std::cout << "[random_mpc_generator] torso_link origin height target " << torsoHeightTarget << " m, weight "
               << options.torsoHeightWeight << (options.torsoHeightWeight > 0.0 ? "" : " (disabled)") << "\n";
+    std::cout << "[random_mpc_generator] LIP CoM position weight " << options.comPositionWeight
+              << (options.comPositionWeight > 0.0 ? "" : " (disabled)") << "\n";
   }
 
   SqpMpc mpc(interface.mpcSettings(), interface.sqpSettings(), interface.getOptimalControlProblem(), interface.getInitializer());
@@ -1452,15 +1532,7 @@ void generateMotion(const Options& options, const std::filesystem::path& outputP
   const auto measuredCom = [&](const vector_t& state) -> vector3_t {
     return pinocchio::centerOfMass(comPinocchio.getModel(), comPinocchio.getData(), mpcRobotModel.getGeneralizedCoordinates(state));
   };
-  std::shared_ptr<const LipReferencePlan> lipPlan;
   if (lipMode) {
-    const LipReference& lip = *lipReference;
-    std::vector<LipSample> samples;
-    samples.reserve(lip.size());
-    for (size_t k = 0; k < lip.size(); ++k) {
-      samples.push_back({lip.time[k], lip.contact[k], lip.comPos[k], lip.comVel[k], lip.footPos[k], lip.footVel[k]});
-    }
-    lipPlan = std::make_shared<LipReferencePlan>(std::move(samples), lip.heading, options.footPositionWeight);
     if (options.duration + interface.mpcSettings().timeHorizon_ > lipPlan->finalTime() + 1e-9) {
       throw std::runtime_error("LIP reference ends at " + std::to_string(lipPlan->finalTime()) + " s; duration + MPC horizon is " +
                                std::to_string(options.duration + interface.mpcSettings().timeHorizon_) + " s.");

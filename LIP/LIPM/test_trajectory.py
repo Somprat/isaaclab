@@ -2,7 +2,31 @@
 
 import numpy as np
 import pytest
-from trajectory import generate_reference, smooth_swing
+from trajectory import generate_reference, height_profile, smooth_swing
+
+
+def test_variable_height_walk_has_smooth_endpoints_and_point_contact_dynamics():
+    args = dict(
+        com=[0.0237138, 0.000072, 0.565767], velocity=[0.0, 0.0],
+        feet=[[-0.026, 0.1185065, 0.0], [-0.026, -0.1185065, 0.0]],
+        step_length=0.1, step_width=0.237013, step_duration=0.5, duration=4.0,
+    )
+    baseline = generate_reference(**args)
+    data = generate_reference(**args, height_transition=(0.645444, 1.0, 2.0, 2.5, 3.5))
+    for time, expected in ((1.0, 0.565767), (2.0, 0.645444), (2.5, 0.645444), (3.5, 0.565767)):
+        z, velocity, acceleration = height_profile(time, 0.565767, 0.645444, 1.0, 2.0, 2.5, 3.5)
+        assert z == pytest.approx(expected)
+        assert abs(velocity) < 1e-12
+        assert abs(acceleration) < 1e-12
+    before = data["time"] < 1.0
+    np.testing.assert_allclose(data["com_pos"][before], baseline["com_pos"][before], atol=1e-7)
+    support = data["support_mask"]
+    stance = np.where(support[:, :1], data["foot_pos"][:, 0, :2], data["foot_pos"][:, 1, :2])
+    position, acceleration = data["com_pos"], data["com_acc"]
+    expected = (9.81 + acceleration[:, 2:3]) / position[:, 2:3] * (position[:, :2] - stance)
+    np.testing.assert_allclose(acceleration[support.sum(axis=1) == 1, :2], expected[support.sum(axis=1) == 1], atol=1e-9)
+    assert np.isfinite(data["foot_pos"]).all()
+    assert support.any(axis=1).all()
 
 
 @pytest.mark.parametrize("length,period,heading", [(0.2, 0.4, 0.0), (0.1, 0.5, np.pi / 2)])

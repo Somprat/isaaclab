@@ -35,11 +35,31 @@ class HandPositionCommand(CommandTerm):
             raise ValueError("world_x_reach_reduction_m must be finite and nonnegative")
         if cfg.world_x_reach_reduction_m and cfg.target_frame != "world":
             raise ValueError("World X reach reduction requires target_frame=world")
+        windows = cfg.lateral_average_windows
+        if windows and cfg.target_frame != "world":
+            raise ValueError("Lateral torso averaging requires target_frame=world")
+        starts = [float(start) for start, _ in windows]
+        if windows and (
+            starts[0] != 0.0
+            or any(later <= earlier for earlier, later in zip(starts, starts[1:]))
+            or not all(math.isfinite(start) for start in starts)
+            or not all(math.isfinite(length) and length > 0 for _, length in windows)
+        ):
+            raise ValueError("lateral_average_windows needs increasing starts from 0 s and positive finite windows")
         self.anchor_orientation = torch.zeros(self.num_envs, 4, device=self.device)
         self.anchor_orientation[:, 3] = 1.0
         self.torso_id = self.robot.body_names.index("torso_link")
         # get initial z position of torso.
         self.anchor_z = self.robot.data.body_link_pos_w.torch[:, self.torso_id, 2].clone()
+        # Ring buffer of recent torso XY positions; its windowed mean replaces the torso's lateral position.
+        self._window_starts = torch.tensor(starts, device=self.device)
+        self._window_steps = torch.tensor(
+            [max(2, round(length / env.step_dt)) for _, length in windows], dtype=torch.long, device=self.device
+        )
+        history = int(self._window_steps.max()) if windows else 0
+        self._torso_xy_history = torch.zeros(self.num_envs, history, 2, device=self.device)
+        self._torso_xy_history[:] = self.robot.data.body_link_pos_w.torch[:, None, self.torso_id, :2]
+        self._history_index = 0
         self.body_ids = []
         offsets = []
         for side in ("left", "right"):
@@ -188,6 +208,11 @@ class HandPositionCommand(CommandTerm):
         if self.cfg.target_frame == "world":
             target_velocity = target_velocity.clone()
             target_velocity[:, :, 2] = self.trajectory_velocities[:, :, 2]
+            if self.cfg.lateral_average_windows:
+                # Velocity of the averaged torso replaces the torso's own lateral velocity.
+                _, average_velocity = self._averaged_torso_xy()
+                torso_velocity = data.body_link_lin_vel_w.torch[:, self.torso_id, :2]
+                target_velocity[:, :, :2] += self._lateral_component(average_velocity - torso_velocity)[:, None]
             if self.cfg.world_x_reach_reduction_m:
                 _, reduction_velocity = self._world_x_reach_reduction()
                 target_velocity[:, :, 0] -= reduction_velocity[:, None]
@@ -221,6 +246,12 @@ class HandPositionCommand(CommandTerm):
         self.anchor_z[env_ids] = torch.where(
             resetting, self.robot.data.body_link_pos_w.torch[env_ids, self.torso_id, 2], self.anchor_z[env_ids]
         )
+        # A new episode starts its lateral average at the reset torso position.
+        self._torso_xy_history[env_ids] = torch.where(
+            resetting[:, None, None],
+            self.robot.data.body_link_pos_w.torch[env_ids, None, self.torso_id, :2],
+            self._torso_xy_history[env_ids],
+        )
         self.trajectory_start_time[env_ids] = torch.where(
             resetting, 0.0, self._env.episode_length_buf[env_ids] * self._env.step_dt
         )
@@ -249,7 +280,31 @@ class HandPositionCommand(CommandTerm):
         self.trajectory_positions[:] = torch.lerp(self.start_positions, goal, blend[:, None, None])
         blend_velocity = 30.0 * phase.square() * (1.0 - phase).square() / self.cfg.reach_duration_s
         self.trajectory_velocities[:] = (goal - self.start_positions) * blend_velocity[:, None, None]
+        if self.cfg.lateral_average_windows:
+            self._torso_xy_history[:, self._history_index] = self.robot.data.body_link_pos_w.torch[
+                :, self.torso_id, :2
+            ]
+            self._history_index = (self._history_index + 1) % self._torso_xy_history.shape[1]
         self._refresh_targets()
+
+    def _averaged_torso_xy(self):
+        """Torso XY averaged over the window scheduled at the current episode time, and that average's velocity."""
+        elapsed = self._env.episode_length_buf.float() * self._env.step_dt
+        steps = self._window_steps[torch.searchsorted(self._window_starts, elapsed, right=True) - 1]
+        size = self._torso_xy_history.shape[1]
+        age = (self._history_index - 1 - torch.arange(size, device=self.device)) % size  # 0 is the newest sample
+        in_window = (age[None] < steps[:, None]).float()
+        mean = (self._torso_xy_history * in_window[..., None]).sum(1) / steps[:, None]
+        envs = torch.arange(self.num_envs, device=self.device)
+        newest = self._torso_xy_history[:, (self._history_index - 1) % size]
+        oldest = self._torso_xy_history[envs, (self._history_index - steps) % size]
+        return mean, (newest - oldest) / ((steps - 1)[:, None] * self._env.step_dt)
+
+    def _lateral_component(self, xy):
+        """Project world XY vectors onto the torso's horizontal left axis."""
+        yaw = yaw_quat(self.robot.data.body_link_quat_w.torch[:, self.torso_id])
+        left = quat_apply(yaw, torch.tensor((0.0, 1.0, 0.0), device=self.device).expand(self.num_envs, 3))[:, :2]
+        return (xy * left).sum(-1, keepdim=True) * left
 
     def _refresh_targets(self):
         """Convert configured offsets to torso coordinates for IK and observations.
@@ -278,6 +333,12 @@ class HandPositionCommand(CommandTerm):
                 )
             current_torso_z = self.robot.data.body_link_pos_w.torch[:, self.torso_id, 2]
             world_offsets[:, :, 2] += (self.anchor_z - current_torso_z)[:, None]
+            if self.cfg.lateral_average_windows:
+                # Like Z above: swap the torso's lateral position for its recent average.
+                current_torso_xy = self.robot.data.body_link_pos_w.torch[:, self.torso_id, :2]
+                average_xy, _ = self._averaged_torso_xy()
+                shift = self._lateral_component(average_xy - current_torso_xy)
+                world_offsets[:, :, :2] += shift[:, None]
 
         self.targets[:] = quat_apply_inverse(
             self.robot.data.body_link_quat_w.torch[:, self.torso_id, None].expand(-1, 2, -1),
@@ -313,6 +374,10 @@ class HandPositionCommandCfg(CommandTermCfg):
     """Offset axes: torso, initial heading, or world. The origin always follows the torso position."""
     world_x_reach_reduction_m: float = 0.0
     """Subtract this world X distance with a linear initial-hold/reach ramp, independently of reach curriculum."""
+    lateral_average_windows: tuple[tuple[float, float], ...] = ()
+    """World frame only: ``(episode_start_s, window_s)`` pairs. The target's lateral (torso-heading left/right)
+    component uses the torso position averaged over the window active at the current episode time, so IK cancels
+    per-step sway. Each window should equal that segment's gait cycle (two steps). Empty follows the current torso."""
     resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
     # FK of LIP/initial_states/g1_reset.json using the matched G1 URDF.
     left_position: tuple[float, float, float] = (0.245238359, 0.151653753, 0.041230731)

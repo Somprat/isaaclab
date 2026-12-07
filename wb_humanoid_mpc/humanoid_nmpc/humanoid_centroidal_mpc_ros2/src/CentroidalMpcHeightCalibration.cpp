@@ -15,7 +15,9 @@ The rollout is the MPC policy rollout used by the random reference generator
 
 #include <pinocchio/algorithm/center-of-mass.hpp>
 #include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/jacobian.hpp>
 #include <pinocchio/algorithm/kinematics.hpp>
+#include <pinocchio/algorithm/rnea.hpp>
 
 #include <ocs2_core/misc/LoadData.h>
 #include <ocs2_mpc/MPC_MRT_Interface.h>
@@ -23,6 +25,7 @@ The rollout is the MPC policy rollout used by the random reference generator
 
 #include <humanoid_centroidal_mpc/CentroidalMpcInterface.h>
 #include <humanoid_centroidal_mpc/command/CentroidalMpcTargetTrajectoriesCalculator.h>
+#include <humanoid_centroidal_mpc_ros2/ComCenterCost.h>
 #include <humanoid_centroidal_mpc_ros2/FrameHeightCost.h>
 #include <humanoid_common_mpc/gait/GaitScheduleUpdater.h>
 #include <humanoid_common_mpc/gait/ModeSequenceTemplate.h>
@@ -50,6 +53,9 @@ using namespace ocs2::humanoid;
 namespace {
 
 constexpr const char* kTorsoLink = "torso_link";
+// Static torques are invalid if the unaccounted base force/moment norm exceeds these.
+constexpr scalar_t kMaxBaseForceResidual = 1.0;   // [N]
+constexpr scalar_t kMaxBaseMomentResidual = 1.0;  // [Nm]
 
 struct Options {
   std::string taskFile;
@@ -74,6 +80,7 @@ struct Options {
   scalar_t settleComSpeed = 2e-3;     // [m/s] max whole-body CoM speed over the window
   scalar_t settleJointSpeed = 1e-2;   // [rad/s] max joint speed over the window
   scalar_t torsoHeightWeight = 0.0;   // > 0 adds a torso_link origin height cost at the requested height
+  scalar_t comCenterWeight = 0.0;     // > 0 adds a whole-body CoM xy cost toward the midpoint of the contact frames
 };
 
 std::string requireValue(int& i, int argc, char** argv) {
@@ -96,7 +103,8 @@ void printUsage() {
                "  --min-slope S (0.02)  --max-slope S (2.0)\n"
                "  --min-pelvis-height M (0.30)  --max-pelvis-height M (0.85)  --dt S (0.02)\n"
                "  --min-settle-time S (1.0)  --max-settle-time S (10.0)  --settle-window S (0.5)\n"
-               "  --settle-height-span M (2e-4)  --settle-com-speed M/S (2e-3)  --settle-joint-speed RAD/S (1e-2)\n";
+               "  --settle-height-span M (2e-4)  --settle-com-speed M/S (2e-3)  --settle-joint-speed RAD/S (1e-2)\n"
+               "  --com-center-weight W (0 disables)\n";
 }
 
 Options parseOptions(int argc, char** argv) {
@@ -117,6 +125,7 @@ Options parseOptions(int argc, char** argv) {
     } else if (arg == "--torso-origin-height") o.torsoOriginHeight = parseScalar(requireValue(i, argc, argv), arg);
     else if (arg == "--output") o.output = requireValue(i, argc, argv);
     else if (arg == "--torso-height-weight") o.torsoHeightWeight = parseScalar(requireValue(i, argc, argv), arg);
+    else if (arg == "--com-center-weight") o.comCenterWeight = parseScalar(requireValue(i, argc, argv), arg);
     else if (arg == "--task-file") o.taskFile = requireValue(i, argc, argv);
     else if (arg == "--reference-file") o.referenceFile = requireValue(i, argc, argv);
     else if (arg == "--urdf-file") o.urdfFile = requireValue(i, argc, argv);
@@ -146,6 +155,7 @@ Options parseOptions(int argc, char** argv) {
   if (o.dt <= 0 || o.settleWindow < o.dt || o.minSettleTime < o.settleWindow || o.maxSettleTime < o.minSettleTime)
     throw std::runtime_error("Require dt > 0 and dt <= settle-window <= min-settle-time <= max-settle-time.");
   if (!std::isfinite(o.torsoHeightWeight) || o.torsoHeightWeight < 0) throw std::runtime_error("--torso-height-weight must be >= 0.");
+  if (o.comCenterWeight < 0) throw std::runtime_error("--com-center-weight must be >= 0.");
   if (o.settleHeightSpan <= 0 || o.settleComSpeed <= 0 || o.settleJointSpeed <= 0) throw std::runtime_error("Settle thresholds must be positive.");
   return o;
 }
@@ -264,6 +274,7 @@ void writeResult(const Options& o, const FullModelProbe& probe, const std::vecto
   f << "  \"reference_file\": " << jsonString(o.referenceFile) << ",\n";
   f << "  \"requested_torso_origin_height\": " << o.torsoOriginHeight << ",\n  \"tolerance\": " << o.tolerance << ",\n";
   f << "  \"torso_height_cost_weight\": " << o.torsoHeightWeight << ",\n";
+  f << "  \"com_center_cost_weight\": " << o.comCenterWeight << ",\n";
   f << "  \"torso_body_name\": \"torso_link\",\n  \"torso_inertial_offset\": " << jsonVector(probe.torsoInertialOffset()) << ",\n";
   f << "  \"torso_link_mass\": " << probe.torsoMass() << ",\n  \"total_mass_kg\": " << probe.totalMass() << ",\n";
   f << "  \"initial_pelvis_height\": " << initialPelvis << ",\n  \"initial_torso_origin_height\": " << initialTorso << ",\n";
@@ -302,6 +313,80 @@ void writeResult(const Options& o, const FullModelProbe& probe, const std::vecto
   f << "  ]\n}\n";
 }
 
+/// Static equilibrium at one posture: tau = g(q) - sum_i J_i^T w_i.
+struct StaticSupport {
+  std::vector<vector6_t> wrenches;  // [force, moment] on the robot, world axes, moment about the contact frame origin
+  std::vector<std::string> jointNames;
+  vector_t jointTorques;
+  vector3_t baseForceResidual;   // world axes
+  vector3_t baseMomentResidual;  // world axes, about the base origin
+  bool valid = false;
+};
+
+StaticSupport computeStaticSupport(const pinocchio::Model& model, pinocchio::Data& data, const vector_t& q,
+                                   const std::vector<pinocchio::FrameIndex>& contactFrames, const std::vector<vector6_t>& wrenches) {
+  StaticSupport support;
+  support.wrenches = wrenches;
+  vector_t tau = pinocchio::computeGeneralizedGravity(model, data, q);
+  pinocchio::computeJointJacobians(model, data, q);
+  pinocchio::updateFramePlacements(model, data);
+  for (size_t i = 0; i < contactFrames.size(); ++i) {
+    matrix_t jacobian = matrix_t::Zero(6, model.nv);
+    pinocchio::getFrameJacobian(model, data, contactFrames[i], pinocchio::LOCAL_WORLD_ALIGNED, jacobian);
+    tau -= jacobian.transpose() * wrenches[i];
+  }
+  // Joint 1 is the translation + ZYX Euler base. Its generalized force is J_base^T * residual wrench.
+  matrix_t baseJacobian = matrix_t::Zero(6, model.nv);
+  pinocchio::getJointJacobian(model, data, 1, pinocchio::LOCAL_WORLD_ALIGNED, baseJacobian);
+  const vector6_t residual = baseJacobian.leftCols<6>().transpose().partialPivLu().solve(tau.head<6>());
+  support.baseForceResidual = residual.head<3>();
+  support.baseMomentResidual = residual.tail<3>();
+  support.jointTorques = tau.tail(model.nv - 6);
+  for (pinocchio::JointIndex id = 2; id < static_cast<pinocchio::JointIndex>(model.njoints); ++id) support.jointNames.push_back(model.names[id]);
+  support.valid = tau.allFinite() && support.baseForceResidual.norm() <= kMaxBaseForceResidual &&
+                  support.baseMomentResidual.norm() <= kMaxBaseMomentResidual;
+  return support;
+}
+
+std::string diagnosticPath(const std::string& output) {
+  const std::filesystem::path path(output);
+  return (path.parent_path() / (path.stem().string() + "_contact_diagnostic.json")).string();
+}
+
+void writeContactDiagnostic(const Options& o, const std::vector<std::string>& contactNames, const Posture& posture,
+                            const StaticSupport& support) {
+  const std::string output = diagnosticPath(o.output);
+  std::ofstream f(output);
+  if (!f) throw std::runtime_error("Cannot write " + output);
+  f << std::setprecision(10);
+  f << "{\n  \"schema_version\": 1,\n  \"kind\": \"g1_contact_wrench_static_torque_diagnostic\",\n";
+  f << "  \"calibration_file\": " << jsonString(o.output) << ",\n";
+  f << "  \"source\": \"wb_humanoid_mpc standing MPC policy rollout (not physics)\",\n";
+  f << "  \"wrench_convention\": \"on the robot, world axes (z up), moment about the contact frame origin\",\n";
+  f << "  \"units\": {\"force\": \"N\", \"moment\": \"Nm\", \"torque\": \"Nm\", \"position\": \"m\", \"angle\": \"rad\"},\n";
+  f << "  \"contacts\": {\n";
+  for (size_t i = 0; i < contactNames.size(); ++i) {
+    f << "    " << jsonString(contactNames[i]) << ": {\"position\": " << jsonVector(posture.contactPos[i])
+      << ", \"force\": " << jsonVector(support.wrenches[i].head<3>()) << ", \"moment\": " << jsonVector(support.wrenches[i].tail<3>())
+      << "}" << (i + 1 < contactNames.size() ? "," : "") << "\n";
+  }
+  f << "  },\n  \"base_pose_xyz_yaw_pitch_roll\": " << jsonVector(posture.basePose) << ",\n";
+  f << "  \"joint_pos\": " << jsonVector(posture.fullJointPos) << ",\n";
+  f << "  \"base_residual\": {\n    \"convention\": \"extra wrench the base would need to stay static; world axes, moment about the base "
+       "origin\",\n";
+  f << "    \"force\": " << jsonVector(support.baseForceResidual) << ", \"force_norm\": " << support.baseForceResidual.norm()
+    << ", \"max_force_norm\": " << kMaxBaseForceResidual << ",\n";
+  f << "    \"moment\": " << jsonVector(support.baseMomentResidual) << ", \"moment_norm\": " << support.baseMomentResidual.norm()
+    << ", \"max_moment_norm\": " << kMaxBaseMomentResidual << "\n  },\n";
+  f << "  \"static_torques_valid\": " << (support.valid ? "true" : "false") << ",\n";
+  f << "  \"static_joint_torques\": {\n";
+  for (size_t i = 0; i < support.jointNames.size(); ++i) {
+    f << "    " << jsonString(support.jointNames[i]) << ": " << support.jointTorques[static_cast<Eigen::Index>(i)]
+      << (i + 1 < support.jointNames.size() ? "," : "") << "\n";
+  }
+  f << "  }\n}\n";
+}
+
 int run(const Options& o) {
   CentroidalMpcInterface interface(o.taskFile, o.urdfFile, o.referenceFile, true);
   interface.getSwitchedModelReferenceManagerPtr()->setArmSwingReferenceActive(false);
@@ -312,6 +397,13 @@ int run(const Options& o) {
                                                                    "torso_link", o.torsoOriginHeight, o.torsoHeightWeight));
     std::cout << "[height_calibration] torso_link origin height cost: target " << o.torsoOriginHeight << " m, weight "
               << o.torsoHeightWeight << "\n";
+  }
+  if (o.comCenterWeight > 0) {
+    const auto& names = interface.modelSettings().contactNames;
+    interface.getOptimalControlProblemRef().stateCostPtr->add(
+        "comCenterCost", std::make_unique<ComCenterCost>(interface.getPinocchioInterface(), interface.getMpcRobotModel(),
+                                                         std::vector<std::string>(names.begin(), names.end()), o.comCenterWeight));
+    std::cout << "[height_calibration] CoM center cost: weight " << o.comCenterWeight << "\n";
   }
 
   SqpMpc mpc(interface.mpcSettings(), interface.sqpSettings(), interface.getOptimalControlProblem(), interface.getInitializer());
@@ -483,6 +575,15 @@ int run(const Options& o) {
       writeResult(o, probe, jointNames, contactNames, true, "converged", history, &posture, pelvisCommand, initialPelvis, initialTorso);
       std::cout << "[height_calibration] converged: whole-body CoM z=" << posture.wholeBodyCom.z() << " (torso origin z="
                 << posture.torsoLinkPos.z() << ", pelvis z=" << posture.basePose[2] << ")\n[height_calibration] saved " << o.output << "\n";
+      std::vector<vector6_t> wrenches;
+      for (size_t i = 0; i < contactNames.size(); ++i) wrenches.push_back(mpcRobotModel.getContactWrench(observation.input, i));
+      const StaticSupport support =
+          computeStaticSupport(contactPinocchio.getModel(), contactPinocchio.getData(),
+                               mpcRobotModel.getGeneralizedCoordinates(observation.state), contactFrames, wrenches);
+      writeContactDiagnostic(o, contactNames, posture, support);
+      std::cout << "[height_calibration] static torques " << (support.valid ? "valid" : "INVALID")
+                << ": base residual force=" << support.baseForceResidual.norm() << " N, moment=" << support.baseMomentResidual.norm()
+                << " Nm\n[height_calibration] saved " << diagnosticPath(o.output) << "\n";
       return 0;
     }
     const scalar_t next =

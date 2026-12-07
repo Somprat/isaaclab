@@ -29,6 +29,8 @@ parser.add_argument("--duration", type=float, default=10.0, help="Rollout durati
 parser.add_argument("--initial-state", type=Path, help="Measured G1 reset JSON; overrides CoM state and initial foot XY. Feet are projected to the ground plane.")
 parser.add_argument("--torso-com-height", type=float, default=None, help="Desired torso_link CoM height [m]; converted to whole-robot CoM height with the reset offset (whole CoM z - torso CoM z) and overrides --com-height and the initial-state CoM height")
 parser.add_argument("--height-calibration", type=Path, help="wb_humanoid_mpc torso-origin height calibration JSON (humanoid_centroidal_mpc_height_calibration). Its whole_body_com_height overrides --com-height and the --initial-state CoM height; --initial-state still supplies CoM XY/velocity and feet.")
+parser.add_argument("--high-height-calibration", type=Path, help="Second calibration for a smooth rise and return while walking; requires --height-calibration")
+parser.add_argument("--height-times", type=float, nargs=4, default=(7.0, 11.0, 13.0, 17.0), metavar=("RISE_START", "RISE_END", "FALL_START", "FALL_END"))
 parser.add_argument("--startup-duration", type=float, default=0.8, help="Minimum two-foot load-transfer duration [s]; 0 disables startup")
 parser.add_argument("--max-startup-duration", type=float, default=2.0, help="Longest startup allowed if feasibility requires more time [s]")
 parser.add_argument("--gait-schedule", type=Path, help="JSON with duration, transition_steps and schedule rows")
@@ -84,6 +86,18 @@ if args.torso_com_height is not None:
     args.com_height = args.torso_com_height + TORSO_TO_COM_Z
     print(f"Torso CoM height {args.torso_com_height:.6f} m -> whole-robot CoM height "
           f"{args.com_height:.6f} m (offset {TORSO_TO_COM_Z:+.6f} m)")
+height_transition = None
+if args.high_height_calibration is not None:
+    if args.height_calibration is None:
+        parser.error("--high-height-calibration requires --height-calibration")
+    high_calibration = json.loads(args.high_height_calibration.read_text())
+    if (high_calibration.get("kind") != "g1_torso_origin_height_calibration"
+            or high_calibration.get("schema_version") != 2 or not high_calibration.get("success")):
+        parser.error("high-height-calibration must be a successful schema-2 height calibration")
+    high_com = float(high_calibration["whole_body_com_height"]) - float(high_calibration["mean_contact_frame_height"])
+    if high_com <= args.com_height:
+        parser.error("high-height-calibration must have a higher CoM than height-calibration")
+    height_transition = (high_com, *args.height_times)
 if args.step_width is None:
     args.step_width = 0.20
 if args.headless:
@@ -180,11 +194,11 @@ def ani_3D_init():
     return [] 
 
 def ani_3D_update(i):
-    COM_pos = [COM_pos_x[i], COM_pos_y[i], LIPM_model.zc]
+    COM_pos = [COM_pos_x[i], COM_pos_y[i], fields["com_pos"][i, 2]]
     COM_pos_trajectory = np.zeros((3, i))
     COM_pos_trajectory[0,:] = COM_pos_x[0:i]
     COM_pos_trajectory[1,:] = COM_pos_y[0:i]
-    COM_pos_trajectory[2,:] = np.zeros((1,i))
+    COM_pos_trajectory[2,:] = fields["com_pos"][:i, 2]
 
     left_foot_pos = [left_foot_pos_x[i], left_foot_pos_y[i], left_foot_pos_z[i]]
     right_foot_pos = [right_foot_pos_x[i], right_foot_pos_y[i], right_foot_pos_z[i]]
@@ -289,10 +303,12 @@ fields = generate_reference(
     max_startup_duration=args.max_startup_duration,
     contact_points=measured_state.get("foot_contact_points") if measured_state else None,
     schedule=schedule, transition_steps=transition_steps,
+    height_transition=height_transition,
 )
 fields["initial_state_source"] = np.array(str(args.initial_state.resolve()) if args.initial_state else "manual")
 fields["com_height_source"] = np.array(height_source)
 fields["height_calibration_source"] = np.array(str(args.height_calibration.resolve()) if args.height_calibration else "none")
+fields["high_height_calibration_source"] = np.array(str(args.high_height_calibration.resolve()) if args.high_height_calibration else "none")
 fields["initial_foot_projection"] = np.array("ground_z_zero")
 count = len(fields["time"])
 LIPM_model = SimpleNamespace(dt=float(fields["dt"]), zc=args.com_height)

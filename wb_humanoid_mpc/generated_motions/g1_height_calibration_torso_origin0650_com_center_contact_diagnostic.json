@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "kind": "g1_contact_wrench_static_torque_diagnostic",
+  "calibration_file": "/wb_humanoid_mpc_ws/src/wb_humanoid_mpc/generated_motions/g1_height_calibration_torso_origin0650_com_center.json",
+  "source": "wb_humanoid_mpc standing MPC policy rollout (not physics)",
+  "wrench_convention": "on the robot, world axes (z up), moment about the contact frame origin",
+  "units": {"force": "N", "moment": "Nm", "torque": "Nm", "position": "m", "angle": "rad"},
+  "contacts": {
+    "foot_l_contact": {"position": [0.03385659072, 0.1185021299, 1.891318566e-07], "force": [-0.002598080367, 4.249454544e-06, 172.2416659], "moment": [6.215472066e-06, 0.05242365094, -1.296689976e-07]},
+    "foot_r_contact": {"position": [0.03385492203, -0.1185107813, 1.884467485e-07], "force": [-0.002598089516, 4.249455214e-06, 172.2416596], "moment": [6.215507817e-06, 0.0524236472, -1.296689971e-07]}
+  },
+  "base_pose_xyz_yaw_pitch_roll": [-0.03402107793, -8.890932622e-05, 0.5967399587, -8.992398136e-05, 0.02665177571, 7.825174742e-05],
+  "joint_pos": [-0.8506190489, 0.0001237698812, -3.400644242e-05, 1.605907595, -0.7819396895, -0.0001738080378, -0.8507004314, 0.0001237667151, -3.401733305e-05, 1.605983439, -0.7819341515, -0.0001738085102, -2.913864852e-05, -7.278355016e-05, -0.0141694151, -0.004439375041, 9.324837715e-06, -5.063267703e-05, -0.0001567733833, 1.722029425e-05, 0.001485634737, -8.631242875e-08, -0.004439412252, -9.134456795e-06, 5.158164784e-05, -0.0001567856457, -1.720379743e-05, 0.001485650207, 1.943839417e-07],
+  "base_residual": {
+    "convention": "extra wrench the base would need to stay static; world axes, moment about the base origin",
+    "force": [0.005196169883, -8.498909755e-06, -0.003782271542], "force_norm": 0.006426961312, "max_force_norm": 1,
+    "moment": [-7.40521944e-06, -0.0007620383249, -7.559680343e-07], "moment_norm": 0.0007620746797, "max_moment_norm": 1
+  },
+  "static_torques_valid": true,
+  "static_joint_torques": {
+    "left_hip_pitch_joint": 2.682174208,
+    "left_hip_roll_joint": -0.2351476211,
+    "left_hip_yaw_joint": 0.3524998175,
+    "left_knee_joint": -27.63658064,
+    "left_ankle_pitch_joint": 5.823080809,
+    "left_ankle_roll_joint": -6.040649544e-06,
+    "right_hip_pitch_joint": 2.684823527,
+    "right_hip_roll_joint": 0.2229384503,
+    "right_hip_yaw_joint": -0.3329900089,
+    "right_knee_joint": -27.63639377,
+    "right_ankle_pitch_joint": 5.823080595,
+    "right_ankle_roll_joint": -6.040644506e-06,
+    "waist_yaw_joint": 0.001025777646,
+    "waist_roll_joint": 0.02472597056,
+    "waist_pitch_joint": -5.288513328,
+    "left_shoulder_pitch_joint": -2.054613423,
+    "left_shoulder_roll_joint": 0.1939732968,
+    "left_shoulder_yaw_joint": 0.0002586779624,
+    "left_elbow_joint": -1.88021293,
+    "left_wrist_roll_joint": -0.004373656352,
+    "left_wrist_pitch_joint": -0.400941793,
+    "left_wrist_yaw_joint": 1.798392826e-05,
+    "right_shoulder_pitch_joint": -2.05461931,
+    "right_shoulder_roll_joint": -0.1939294012,
+    "right_shoulder_yaw_joint": -0.0002378021106,
+    "right_elbow_joint": -1.88021294,
+    "right_wrist_roll_joint": 0.004373693298,
+    "right_wrist_pitch_joint": -0.4009417936,
+    "right_wrist_yaw_joint": -1.628671691e-05
+  }
+}
