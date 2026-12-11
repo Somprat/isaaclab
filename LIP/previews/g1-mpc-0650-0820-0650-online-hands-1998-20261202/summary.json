@@ -1,0 +1,32 @@
+{
+  "checkpoint": "/home/choon/isaaclab/IsaacLab/logs/rsl_rl/g1_mpc_0650_0820_0650_online_hands_finetune/2026-12-02_07-48-41/model_1998.pt",
+  "mode": "policy inference + Isaac physics; arms by online IK with immediate placement",
+  "steps": 940,
+  "fps": 50,
+  "reach_fraction": 1.0,
+  "resets": [
+    {
+      "step": 940,
+      "time_s": 18.8,
+      "terms": {
+        "time_out": false,
+        "reference_finished": true,
+        "fallen": false,
+        "bad_orientation": false
+      }
+    }
+  ],
+  "torso_origin_z_m": {
+    "min": 0.643268346786499,
+    "max": 0.8224178552627563,
+    "mean": 0.7032666697781137
+  },
+  "hand_position_error_m_mean": [
+    0.002806947926519763,
+    0.0028681157379128793
+  ],
+  "hand_position_error_m_max": [
+    0.010305638425052166,
+    0.010445673018693924
+  ]
+}
